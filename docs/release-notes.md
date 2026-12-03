@@ -1,2 +1,1 @@
-- Improve text, background and button contrast when using custom CSS Loader themes.
-- Stop showing ordinary folders as unknown plugins while keeping plugins with damaged manifests visible.
+- Correct the repository address in plugin metadata so DeckyHub can recognize installed copies and offer future updates.

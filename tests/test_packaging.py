@@ -141,7 +141,13 @@ async def run():
     before = await app.list_plugins()
     assert before[0]['version'] == '0.1.0', before
     app.updater.github.official_sources = lambda: {}
+    manifest_checks = []
+    def matches_manifest(repo, name):
+        manifest_checks.append((repo, name))
+        return repo == 'nukeador/deckyup' and name == 'Decky Direct Updater'
+    app.updater.github.matches_manifest = matches_manifest
     checked = await app.check_updates()
+    assert manifest_checks == [('nukeador/deckyup', 'Decky Direct Updater')], manifest_checks
     assert checked[0]['status'] == 'update', checked
     response = await app.stage_update('decky-direct-updater', 101, 201)
     assert not response['error'], response
