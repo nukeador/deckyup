@@ -1,14 +1,20 @@
 """Generic update pipeline; the updater itself receives no special treatment."""
 
+import json
 import os
+import re
 import threading
+import time
+import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from .github_releases import GitHub, compatible_releases
+from .github_releases import CACHE_SECONDS, GitHub, compatible_releases
 from .installed_plugins import installed_plugins
 from .package_validation import stage_download
 from .state import State
+from .tls import github_ssl_context
 from .versions import Version
 from .release_selection import identity, release_option
 from .source_discovery import SourceDiscovery
@@ -73,16 +79,85 @@ class Updater:
             self.discovery.suggest(results, on_result)
             return results
 
+    def _fetch_manifest_releases(self, plugin, refresh=False):
+        url = plugin.get("update_manifest")
+        if not url:
+            return []
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname
+        cache_key = "manifest:" + url
+        cached = self.state.get("cache", cache_key)
+        now = time.time()
+        if cached and now - cached.get("time", 0) < (60 if refresh else CACHE_SECONDS):
+            data = cached.get("data")
+        else:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "Decky-Direct-Updater/0.1", "Accept": "application/json"},
+            )
+            opener = urllib.request.build_opener(
+                urllib.request.HTTPSHandler(context=github_ssl_context())
+            )
+            with opener.open(req, timeout=20) as resp:
+                data = json.loads(resp.read(1024 * 1024).decode("utf-8"))
+            self.state.put("cache", cache_key, {"time": now, "data": data})
+        if not isinstance(data, dict):
+            raise ValueError("Invalid update manifest")
+        ver = str(data.get("version") or "").strip()
+        artifact = str(data.get("artifact") or "").strip()
+        sha256 = str(data.get("sha256") or "").strip().lower()
+        if not ver or not artifact:
+            raise ValueError("Incomplete update manifest")
+        if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+            raise ValueError("Update manifest is missing a valid SHA-256 digest")
+        art_parsed = urllib.parse.urlsplit(artifact)
+        if (
+            art_parsed.scheme != "https"
+            or art_parsed.username
+            or art_parsed.password
+            or art_parsed.port not in (None, 443)
+            or art_parsed.hostname != host
+        ):
+            raise ValueError("Manifest artifact URL must use HTTPS on the manifest host")
+        asset_name = Path(art_parsed.path).name or f"{plugin['id']}.zip"
+        return [
+            {
+                "id": f"manifest-{ver}",
+                "tag_name": ver,
+                "prerelease": False,
+                "draft": False,
+                "repository": plugin["source"],
+                "manifest_host": host,
+                "notes": f"Published via {host} update manifest.",
+                "notes_truncated": False,
+                "release_url": url,
+                "assets": [
+                    {
+                        "id": f"manifest-asset-{ver}",
+                        "name": asset_name,
+                        "browser_download_url": artifact,
+                        "size": None,
+                        "digest": f"sha256:{sha256}",
+                    }
+                ],
+            }
+        ]
+
     def _check_sources(self, plugins, refresh, on_result):
         groups = {}
+        manifest_plugins = []
         for plugin in plugins:
-            if plugin["source"]:
+            if plugin.get("update_manifest") and not self.discovery.association(plugin):
+                manifest_plugins.append(plugin)
+            elif plugin["source"]:
                 groups.setdefault(plugin["source"].lower(), []).append(plugin)
         with ThreadPoolExecutor(max_workers=3) as pool:
             pending = {
                 pool.submit(self.github.releases, group[0]["source"], refresh, plugins=group): group
                 for group in groups.values()
             }
+            for plugin in manifest_plugins:
+                pending[pool.submit(self._fetch_manifest_releases, plugin, refresh)] = [plugin]
             for future in as_completed(pending):
                 group = pending[future]
                 try:
@@ -95,7 +170,9 @@ class Updater:
                 if on_result:
                     for plugin in group:
                         on_result(dict(plugin))
-        return {plugin["id"] for group in groups.values() for plugin in group}
+        checked = {plugin["id"] for group in groups.values() for plugin in group}
+        checked.update(plugin["id"] for plugin in manifest_plugins)
+        return checked
 
     def resolve(self, plugin, releases):
         if not releases:
@@ -154,7 +231,10 @@ class Updater:
                 ):
                     raise ValueError("Release list changed; reopen the version selector")
                 after = catalogue["cursors"][cursor]
-            page = self.github.release_page(plugin["source"], after)
+            if plugin.get("update_manifest") and not self.discovery.association(plugin):
+                page = {"releases": self._fetch_manifest_releases(plugin), "next": None}
+            else:
+                page = self.github.release_page(plugin["source"], after)
             options = []
             for release in page["releases"]:
                 option = release_option(plugin, release)
@@ -181,7 +261,13 @@ class Updater:
             selection = catalogue["selections"].get(release_id)
             if not selection:
                 raise ValueError("Choose a release from this plugin's version selector")
-            page = self.github.release_page(plugin["source"], selection["after"], refresh=True)
+            if plugin.get("update_manifest") and not self.discovery.association(plugin):
+                page = {
+                    "releases": self._fetch_manifest_releases(plugin, refresh=True),
+                    "next": None,
+                }
+            else:
+                page = self.github.release_page(plugin["source"], selection["after"], refresh=True)
             matches = [item for item in page["releases"] if item["id"] == release_id]
 
             # Cosmetic note edits cannot change the chosen package or invalidate consent.
@@ -212,6 +298,7 @@ class Updater:
                 plugin["id"],
                 expected_package_name=plugin["package_name"],
                 capability_cache=self.state,
+                allowed_host=release.get("manifest_host"),
             )
             staged["install_type"] = "downgrade" if option["downgrade"] else "update"
             return self.security.register(staged, updating=True)
@@ -224,7 +311,10 @@ class Updater:
                 raise ValueError("No confirmed GitHub source")
             # Cached GitHub metadata already binds the asset to this confirmed source.
             # The download is still checked for exact identity, version and digest.
-            releases = self.github.releases(source, plugins=[plugin])
+            if plugin.get("update_manifest") and not self.discovery.association(plugin):
+                releases = self._fetch_manifest_releases(plugin)
+            else:
+                releases = self.github.releases(source, plugins=[plugin])
             selected = self.resolve(plugin, releases)
             if (
                 selected["status"] != "update"
@@ -243,6 +333,7 @@ class Updater:
                 plugin["id"],
                 expected_package_name=plugin["package_name"],
                 capability_cache=self.state,
+                allowed_host=release.get("manifest_host"),
             )
             return self.security.register(staged, updating=True)
 

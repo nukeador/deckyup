@@ -203,6 +203,25 @@ def cleanup_staged(directory):
             path.unlink(missing_ok=True)
 
 
+class _HostSafeRedirect(urllib.request.HTTPRedirectHandler):
+    def __init__(self, allowed_host, has_digest=False):
+        super().__init__()
+        self.allowed_host = allowed_host
+        self.has_digest = has_digest
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlsplit(newurl)
+        if (
+            parsed.scheme != "https"
+            or parsed.username
+            or parsed.password
+            or parsed.port not in (None, 443)
+            or (not self.has_digest and parsed.hostname != self.allowed_host)
+        ):
+            raise ValueError("Release redirect is not a trusted HTTPS location")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def stage_download(
     asset,
     repo,
@@ -212,17 +231,31 @@ def stage_download(
     expected_root=None,
     expected_package_name=None,
     capability_cache=None,
+    allowed_host=None,
 ):
     url = asset.get("browser_download_url", "")
     parsed = urllib.parse.urlsplit(url)
-    if (
-        parsed.netloc != "github.com"
-        or not parsed.path.startswith(f"/{repo}/releases/download/")
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise ValueError("Asset does not belong to the selected repository release")
-    check_download_url(url)
+    authoritative = asset.get("digest")
+    if allowed_host:
+        if (
+            parsed.scheme != "https"
+            or parsed.username
+            or parsed.password
+            or parsed.port not in (None, 443)
+            or parsed.hostname != allowed_host
+        ):
+            raise ValueError("Asset does not belong to the plugin update manifest host")
+        if not isinstance(authoritative, str) or not authoritative.startswith("sha256:"):
+            raise ValueError("Manifest update requires a SHA-256 digest")
+    else:
+        if (
+            parsed.netloc != "github.com"
+            or not parsed.path.startswith(f"/{repo}/releases/download/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("Asset does not belong to the selected repository release")
+        check_download_url(url)
     size = asset.get("size", 0)
     if size is not None and (not isinstance(size, int) or not 0 < size <= MAX_DOWNLOAD):
         raise ValueError("Release download exceeds the 512 MiB limit or has unknown size")
@@ -237,11 +270,28 @@ def stage_download(
     deadline = time.monotonic() + 10 * 60
     try:
         request = urllib.request.Request(url, headers={"User-Agent": "Decky-Direct-Updater/0.1"})
+        has_digest = bool(authoritative)
+        redirect_handler = (
+            _HostSafeRedirect(allowed_host, has_digest=has_digest)
+            if allowed_host
+            else SafeRedirect()
+        )
         opener = urllib.request.build_opener(
-            urllib.request.HTTPSHandler(context=github_ssl_context()), SafeRedirect()
+            urllib.request.HTTPSHandler(context=github_ssl_context()), redirect_handler
         )
         with os.fdopen(descriptor, "wb") as target, opener.open(request, timeout=45) as response:
-            check_download_url(response.geturl())
+            if allowed_host:
+                final_parsed = urllib.parse.urlsplit(response.geturl())
+                if (
+                    final_parsed.scheme != "https"
+                    or final_parsed.username
+                    or final_parsed.password
+                    or final_parsed.port not in (None, 443)
+                    or (not has_digest and final_parsed.hostname != allowed_host)
+                ):
+                    raise ValueError("Release URL redirected away from trusted HTTPS location")
+            else:
+                check_download_url(response.geturl())
             length = response.headers.get("Content-Length")
             if length is not None:
                 declared = int(length)

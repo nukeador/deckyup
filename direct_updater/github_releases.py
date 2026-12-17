@@ -317,21 +317,33 @@ def _identity(value):
 def _matches_asset(plugin, filename, tag):
     if not filename.lower().endswith(".zip"):
         return False
-    stem = re.sub(r"(?:[-_]?v)?\d+\.\d+(?:\.\d+)?(?:[-+_ ].*)?$", "", filename[:-4], flags=re.I)
+    stem = re.sub(r"(?:[-_.]?v)?\d+\.\d+(?:\.\d+)?(?:[-+_ ].*)?$", "", filename[:-4], flags=re.I)
+    stem_clean = stem.rstrip("-_. ")
+    stripped_stem = re.sub(
+        r"(?:[-_. ]+(?:deck|steamdeck|prod|release|stable))+$", "", stem_clean, flags=re.I
+    )
     words = set(re.findall(r"[a-z0-9]+", stem.lower()))
     filename_words = set(re.findall(r"[a-z0-9]+", filename[:-4].lower()))
     if filename_words & {"source", "src", "sources", "sourcecode", "master", "main"}:
         return False
-    identities = {_identity(plugin["name"]), _identity(plugin.get("package_name", ""))} - {""}
-    asset_identity = _identity(stem)
-    if not any(len(identity) >= 3 and asset_identity == identity for identity in identities):
+    identities = {
+        _identity(plugin["name"]),
+        _identity(plugin.get("package_name", "")),
+        _identity(plugin.get("id", "")),
+    } - {""}
+    asset_identities = {_identity(stem_clean), _identity(stripped_stem)} - {""}
+    matched = [ident for ident in identities if len(ident) >= 3 and ident in asset_identities]
+    if not matched:
         return False
     # Divergent package/display names can indicate a multi-component repository.
-    # Require an explicit Decky/plugin marker rather than selecting a sibling app.
+    # Require an explicit Decky/plugin/deck marker unless matching display name or folder ID.
+    trusted_direct = {_identity(plugin["name"]), _identity(plugin.get("id", ""))} - {""}
     if (
         len(identities) > 1
-        and asset_identity != _identity(plugin["name"])
-        and not (words & {"decky", "plugin"} or tag.lower().startswith("plugin-"))
+        and not (set(matched) & trusted_direct)
+        and not (
+            words & {"decky", "plugin", "deck", "steamdeck"} or tag.lower().startswith("plugin-")
+        )
     ):
         return False
     return True
@@ -378,6 +390,18 @@ def compatible_releases(plugin, releases, allow_prerelease=False):
             except ValueError:
                 continue
             assets.append(asset)
+        if len(assets) > 1:
+            digests = {asset.get("digest") for asset in assets}
+            if len(digests) == 1 and next(iter(digests)):
+                # Identical SHA-256 digests prove duplicate aliases (e.g. versioned + latest).
+                versioned = [
+                    asset for asset in assets if re.search(r"\d+\.\d+", asset.get("name", ""))
+                ]
+                assets = [
+                    versioned[0]
+                    if len(versioned) == 1
+                    else sorted(assets, key=lambda a: a.get("name", ""))[0]
+                ]
         if len(assets) == 1:
             compatible.append((version, release, assets[0]))
         elif assets:

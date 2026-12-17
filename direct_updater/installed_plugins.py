@@ -140,6 +140,23 @@ def installed_plugins(root):
             name = folder.name
             errors.append("Decky identity unavailable; installation disabled")
         source, conflict = source_from_metadata(package, manifest)
+        update_manifest = None
+        update_json = folder / "update.json"
+        if update_json.is_file() and not update_json.is_symlink():
+            try:
+                upd = read_json(update_json)
+                manifest_url = upd.get("manifest")
+                if isinstance(manifest_url, str) and manifest_url.startswith("https://"):
+                    parsed_manifest = urlsplit(manifest_url)
+                    if (
+                        parsed_manifest.hostname
+                        and parsed_manifest.port in (None, 443)
+                        and not parsed_manifest.username
+                        and not parsed_manifest.password
+                    ):
+                        update_manifest = manifest_url
+            except (OSError, ValueError):
+                pass
         result.append(
             {
                 "id": folder.name,
@@ -155,6 +172,7 @@ def installed_plugins(root):
                 else "",
                 "source": source,
                 "source_note": conflict,
+                "update_manifest": update_manifest,
                 "source_candidates": list(
                     dict.fromkeys(sum(metadata_sources(package, manifest), []))
                 ),

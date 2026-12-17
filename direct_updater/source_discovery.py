@@ -85,6 +85,14 @@ class SourceDiscovery:
         cached = self.cached(plugin)
         if record:
             plugin.update(source=record["source"], source_note=None)
+        elif plugin.get("update_manifest") and not plugin.get("source"):
+            from urllib.parse import urlsplit
+
+            parsed_manifest = urlsplit(plugin["update_manifest"])
+            label = (
+                f"{parsed_manifest.hostname}/{plugin.get('package_name') or plugin['id']}/manifest"
+            )
+            plugin.update(source=label, source_note=None)
         elif cached.get("needs_confirmation"):
             plugin.update(source=None, source_note="Choose a GitHub source to continue")
         elif plugin["source"] and not source_matches_identity(plugin, plugin["source"]):
@@ -116,7 +124,11 @@ class SourceDiscovery:
             database = {}
         names = [plugin["name"] for plugin in plugins]
         for plugin in plugins:
-            if not plugin["valid_identity"] or names.count(plugin["name"]) != 1:
+            if (
+                not plugin["valid_identity"]
+                or names.count(plugin["name"]) != 1
+                or (plugin.get("update_manifest") and not self.association(plugin))
+            ):
                 continue
             record = self.association(plugin)
             if record and record["origin"] == "confirmed":

@@ -110,3 +110,61 @@ class StableAssetNames(unittest.TestCase):
                             tmp,
                         )
                 self.assertEqual(list(Path(tmp).glob("update-*.zip")), [])
+
+    def test_folder_id_and_platform_or_channel_stem_qualifiers(self):
+        playtime = {"id": "SDH-PlayTime", "name": "PlayTime", "package_name": "PlayTime"}
+        choices, ambiguous = compatible_releases(
+            playtime, [self.release("SDH-PlayTime.zip", tag="v3.3.4")]
+        )
+        self.assertFalse(ambiguous)
+        self.assertEqual(len(choices), 1)
+        self.assertEqual(choices[0][0].text, "3.3.4")
+
+        continue_plugin = {"id": "Continue", "name": "Continue", "package_name": "continue"}
+        choices, ambiguous = compatible_releases(
+            continue_plugin,
+            [self.release("continue-deck-0.1.7.zip", "continue-pc-0.1.7.zip", tag="v0.1.7")],
+        )
+        self.assertFalse(ambiguous)
+        self.assertEqual(len(choices), 1)
+        self.assertEqual(choices[0][2]["name"], "continue-deck-0.1.7.zip")
+
+        unifideck = {"id": "Unifideck", "name": "Unifideck", "package_name": "unifideck-decky"}
+        choices, ambiguous = compatible_releases(
+            unifideck,
+            [self.release("unifideck.prod.v0.8.1.zip", tag="Release-0.8.1")],
+        )
+        self.assertFalse(ambiguous)
+        self.assertEqual(len(choices), 1)
+        self.assertEqual(choices[0][0].text, "0.8.1")
+
+    def test_identical_digest_alias_assets_deduplicate_safely(self):
+        plugin = {
+            "id": "steamstatus-decky",
+            "name": "Steam Status",
+            "package_name": "steamstatus-decky",
+        }
+        digest = "sha256:" + "a" * 64
+        rel = {
+            "id": 1,
+            "tag_name": "v1.2.3",
+            "prerelease": False,
+            "assets": [
+                {"id": 1, "name": "steamstatus-decky-v1.2.3.zip", "digest": digest},
+                {"id": 2, "name": "steamstatus-decky.zip", "digest": digest},
+            ],
+        }
+        choices, ambiguous = compatible_releases(plugin, [rel])
+        self.assertFalse(ambiguous)
+        self.assertEqual(len(choices), 1)
+        self.assertEqual(choices[0][2]["name"], "steamstatus-decky-v1.2.3.zip")
+
+        # Differing digests or missing digests must remain ambiguous.
+        rel_diff = {
+            **rel,
+            "assets": [
+                {"id": 1, "name": "steamstatus-decky-v1.2.3.zip", "digest": digest},
+                {"id": 2, "name": "steamstatus-decky.zip", "digest": "sha256:" + "b" * 64},
+            ],
+        }
+        self.assertEqual(compatible_releases(plugin, [rel_diff]), ([], True))

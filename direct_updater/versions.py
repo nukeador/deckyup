@@ -4,8 +4,9 @@ import re
 from functools import total_ordering
 
 _PATTERN = re.compile(
-    r"^(?:plugin-)?[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?"
-    r"(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$"
+    r"^(?:(?:plugin|release)-)?[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?"
+    r"(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$",
+    re.I,
 )
 
 
