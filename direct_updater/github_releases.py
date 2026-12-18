@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 
 from .installed_plugins import is_template, repository
-from .versions import Version
+from .versions import Version, release_version
 from .tls import github_ssl_context
 
 CACHE_SECONDS = 4 * 60 * 60
@@ -320,9 +320,25 @@ def _matches_asset(plugin, filename, tag):
     stem = re.sub(r"(?:[-_]?v)?\d+\.\d+(?:\.\d+)?(?:[-+_ ].*)?$", "", filename[:-4], flags=re.I)
     words = set(re.findall(r"[a-z0-9]+", stem.lower()))
     filename_words = set(re.findall(r"[a-z0-9]+", filename[:-4].lower()))
+    plugin_words = set(
+        re.findall(r"[a-z0-9]+", (plugin["name"] + " " + plugin.get("package_name", "")).lower())
+    )
+    if (filename_words & {"pc", "windows"}) - plugin_words:
+        return False
     if filename_words & {"source", "src", "sources", "sourcecode", "master", "main"}:
         return False
     identities = {_identity(plugin["name"]), _identity(plugin.get("package_name", ""))} - {""}
+    folder = plugin.get("id", "")
+    if folder and filename[:-4].casefold() == folder.casefold():
+        return True
+    qualified = re.fullmatch(r"(.+?)(?:-deck-|\.prod\.v)(\d+\.\d+(?:\.\d+)?)", filename[:-4], re.I)
+    if qualified:
+        try:
+            return _identity(qualified[1]) in identities and Version(
+                qualified[2]
+            ) == release_version(tag)
+        except ValueError:
+            return False
     asset_identity = _identity(stem)
     if not any(len(identity) >= 3 and asset_identity == identity for identity in identities):
         return False
@@ -362,7 +378,7 @@ def compatible_releases(plugin, releases, allow_prerelease=False):
         if release.get("draft") or (release.get("prerelease") and not allow_prerelease):
             continue
         try:
-            version = Version(release.get("tag_name", ""))
+            version = release_version(release.get("tag_name", ""))
         except ValueError:
             continue
         if version.pre and not allow_prerelease:

@@ -9,6 +9,10 @@ _PATTERN = re.compile(
 )
 
 
+def release_version(tag):
+    return Version(re.sub(r"^release-", "", str(tag), flags=re.I))
+
+
 @total_ordering
 class Version:
     def __init__(self, value):

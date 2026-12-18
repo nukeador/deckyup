@@ -12,6 +12,35 @@ from direct_updater.github_releases import compatible_releases
 class StableAssetNames(unittest.TestCase):
     plugin = {"name": "ResonaDeck", "package_name": "resonadeck"}
 
+    def test_reported_release_conventions(self):
+        cases = [
+            (
+                {"id": "SDH-PlayTime", "name": "PlayTime", "package_name": "PlayTime"},
+                "v3.3.4",
+                "SDH-PlayTime.zip",
+            ),
+            (
+                {"id": "Unifideck", "name": "Unifideck", "package_name": "unifideck-decky"},
+                "Release-0.8.1",
+                "unifideck.prod.v0.8.1.zip",
+            ),
+            (
+                {"id": "Continue", "name": "Continue", "package_name": "continue"},
+                "v0.1.7",
+                "continue-deck-0.1.7.zip",
+            ),
+        ]
+        for plugin, tag, name in cases:
+            with self.subTest(name=name):
+                self.assertEqual(
+                    len(compatible_releases(plugin, [self.release(name, tag=tag)])[0]), 1
+                )
+        plugin = cases[-1][0]
+        for name in ("continue-pc-0.1.7.zip", "continue-0.1.7-pc.zip", "continue-deck-0.1.8.zip"):
+            self.assertEqual(
+                compatible_releases(plugin, [self.release(name, tag="v0.1.7")]), ([], False)
+            )
+
     def release(self, *names, tag="1.2.0", prerelease=False):
         return {
             "id": 1,

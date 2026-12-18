@@ -37,6 +37,18 @@ class Web(unittest.TestCase):
         self.client = PublicGitHub(self.state)
         self.client.opener = Mock()
 
+    def test_equivalent_tags_remain_ambiguous(self):
+        plugin = {"name": "Sample", "package_name": "sample"}
+        self.client.text = Mock(
+            side_effect=[
+                page(("v1.2.3", "1.2.3")),
+                assets("v1.2.3").replace("Plugin.zip", "Sample.zip"),
+                assets("1.2.3").replace("Plugin.zip", "Sample.zip"),
+            ]
+        )
+        releases = self.client.releases(REPO, plugins=[plugin])
+        self.assertEqual(compatible_releases(plugin, releases), ([], True))
+
     def response(self, value, url):
         response = Mock()
         response.headers = {"ETag": '"web"'}

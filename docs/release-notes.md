@@ -1,1 +1,2 @@
-- Correct the repository address in plugin metadata so DeckyHub can recognize installed copies and offer future updates.
+- Recognize more GitHub release tags and Decky ZIP names for plugin updates.
+- Reject competing releases with the same version and avoid selecting PC builds.

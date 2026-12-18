@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ._html.parser import HTMLParser
 
 from .tls import github_ssl_context
-from .versions import Version
+from .versions import release_version
 
 FILTER = "prerelease:false draft:false"
 MAX_PAGE = 4 * 1024 * 1024
@@ -221,7 +221,7 @@ class ReleasePage(HTMLParser):
             if tag in self.excluded:
                 continue
             try:
-                version = Version(tag)
+                version = release_version(tag)
                 if not version.pre:
                     versions.append((version, tag))
             except ValueError:
@@ -351,10 +351,11 @@ class PublicGitHub:
             (
                 plugin["name"],
                 str(plugin.get("package_name", "")),
+                str(plugin.get("id", "")),
             )
             for plugin in plugins or []
         )
-        cache_key = "_parsed_releases_v4:" + repo.lower() + ":" + json.dumps(signature)
+        cache_key = "_parsed_releases_v5:" + repo.lower() + ":" + json.dumps(signature)
         cached = self.state.get("cache", cache_key)
         if cached and time.time() - cached["time"] < (60 if refresh else TTL):
             return cached["data"]
@@ -368,7 +369,10 @@ class PublicGitHub:
         page = ReleasePage(repo)
         page.feed(content)
         result = []
-        tags = page.versions()[:3]
+        versions = page.versions()
+        tags = versions[:3]
+        if len(versions) > 3 and release_version(versions[2]) == release_version(versions[3]):
+            raise _error("Too many releases to resolve equivalent versions safely")
         if not tags:
             empty = [
                 {"id": tag, "tag_name": tag, "draft": False, "prerelease": False, "assets": []}
@@ -377,7 +381,7 @@ class PublicGitHub:
             ][:3]
             self.state.put("cache", cache_key, {"time": time.time(), "data": empty})
             return empty
-        for tag in tags:
+        for index, tag in enumerate(tags):
             assets = AssetPage(repo, tag)
             encoded = urllib.parse.quote(tag, safe="")
             assets.feed(self.text(f"https://github.com/{repo}/releases/expanded_assets/{encoded}"))
@@ -394,7 +398,14 @@ class PublicGitHub:
                     **page.release_notes(tag),
                 }
             )
-            if plugins and all(compatible_releases(plugin, result)[0] for plugin in plugins):
+            if (
+                plugins
+                and all(compatible_releases(plugin, result)[0] for plugin in plugins)
+                and (
+                    index + 1 == len(tags)
+                    or release_version(tags[index + 1]) != release_version(tag)
+                )
+            ):
                 break
         self.state.put("cache", cache_key, {"time": time.time(), "data": result})
         return result
@@ -430,7 +441,7 @@ class PublicGitHub:
 
         def release(tag):
             try:
-                Version(tag)
+                release_version(tag)
             except ValueError:
                 return {
                     "id": tag,
@@ -450,7 +461,7 @@ class PublicGitHub:
             return {
                 "id": tag,
                 "tag_name": tag,
-                "prerelease": tag in page.prereleases or bool(Version(tag).pre),
+                "prerelease": tag in page.prereleases or bool(release_version(tag).pre),
                 "assets": assets.assets,
                 "repository": repo,
                 **page.release_notes(tag),

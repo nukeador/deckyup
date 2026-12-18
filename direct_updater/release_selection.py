@@ -1,7 +1,7 @@
 """Manual selections are bound to a server-issued catalogue and installed identity."""
 
 from .github_releases import compatible_releases
-from .versions import Version
+from .versions import Version, release_version
 
 
 def release_option(plugin, release):
@@ -20,7 +20,7 @@ def release_option(plugin, release):
         },
     }
     try:
-        selected = Version(release["tag_name"])
+        selected = release_version(release["tag_name"])
         option.update(version=selected.text, prerelease=option["prerelease"] or bool(selected.pre))
     except ValueError:
         return {**option, "reason": "Tag is not a comparable SemVer version"}
